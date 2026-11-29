@@ -26,6 +26,7 @@ class FilaTarefas:
         self.trava_resultados = threading.Lock()
         self.ativo = True
         self.workers = []
+        self._ultima_limpeza = time.time()
 
         for i in range(num_workers):
             t = threading.Thread(target=self._trabalhador, name=f"WorkerIA-{i+1}", daemon=True)
@@ -38,6 +39,7 @@ class FilaTarefas:
                 # Aguarda até 1 segundo por uma nova tarefa para permitir encerramento limpo
                 tarefa_id, funcao, args, kwargs = self.fila.get(timeout=1.0)
             except queue.Empty:
+                self._limpeza_periodica()
                 continue
 
             # Atualiza estado para processando
@@ -63,12 +65,17 @@ class FilaTarefas:
             finally:
                 self.fila.task_done()
 
-    def submeter(self, funcao: Callable, *args, **kwargs) -> str:
-        """Adiciona uma tarefa à fila e retorna seu ID único."""
+    def submeter(self, funcao: Callable, *args, dono: Any = None, **kwargs) -> str:
+        """Adiciona uma tarefa à fila e retorna seu ID único.
+
+        `dono` (ex.: id do usuário) é só um rótulo: serve para impedir que um usuário
+        consulte a tarefa de outro e para limitar uma tarefa ativa por usuário.
+        """
         tarefa_id = str(uuid.uuid4())
         with self.trava_resultados:
             self.resultados[tarefa_id] = {
                 "id": tarefa_id,
+                "dono": dono,
                 "status": ESTADO_PENDENTE,
                 "criado_em": time.time(),
                 "resultado": None,
@@ -82,13 +89,48 @@ class FilaTarefas:
         with self.trava_resultados:
             return self.resultados.get(tarefa_id)
 
-    def limpar_antigos(self, max_idade_segundos: int = 3600):
-        """Remove resultados de tarefas antigas da memória RAM."""
+    def tarefa_ativa_do_dono(self, dono: Any) -> Optional[str]:
+        """ID da tarefa pendente/processando desse dono (ou None)."""
+        if dono is None:
+            return None
+        with self.trava_resultados:
+            for tid, info in self.resultados.items():
+                if info.get("dono") == dono and info["status"] in (ESTADO_PENDENTE, ESTADO_PROCESSANDO):
+                    return tid
+        return None
+
+    def posicao(self, tarefa_id: str) -> int:
+        """0 = já está sendo processada; 1 = é a próxima; 2 = há uma na frente dela; etc."""
+        with self.trava_resultados:
+            info = self.resultados.get(tarefa_id)
+            if not info or info["status"] != ESTADO_PENDENTE:
+                return 0
+            na_frente = sum(
+                1 for outra in self.resultados.values()
+                if outra["status"] == ESTADO_PENDENTE and outra["criado_em"] < info["criado_em"]
+            )
+            em_andamento = sum(1 for outra in self.resultados.values() if outra["status"] == ESTADO_PROCESSANDO)
+            return na_frente + em_andamento + 1
+
+    def _limpeza_periodica(self, intervalo_segundos: int = 300):
+        """Chamada pelo worker quando está ocioso: apaga resultados antigos da RAM."""
+        agora = time.time()
+        if agora - self._ultima_limpeza >= intervalo_segundos:
+            self._ultima_limpeza = agora
+            self.limpar_antigos()
+
+    def limpar_antigos(self, max_idade_segundos: int = 1200):
+        """Remove da RAM só tarefas já terminadas (concluídas ou com erro).
+
+        A idade conta a partir do fim da tarefa (`concluido_em`): é o tempo que o usuário
+        tem para buscar o resultado. Tarefas pendentes ou em processamento nunca são apagadas.
+        """
         agora = time.time()
         with self.trava_resultados:
             remover = [
                 tid for tid, info in self.resultados.items()
-                if agora - info.get("criado_em", agora) > max_idade_segundos
+                if info["status"] in (ESTADO_CONCLUIDO, ESTADO_ERRO)
+                and agora - info.get("concluido_em", info["criado_em"]) > max_idade_segundos
             ]
             for tid in remover:
                 del self.resultados[tid]
