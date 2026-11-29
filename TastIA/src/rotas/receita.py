@@ -1,4 +1,5 @@
 """Rotas da API de receitas (telas templates/receitas.html e templates/historico.html)."""
+import logging
 import re
 from flask import Blueprint, current_app, jsonify, request, session, url_for
 from werkzeug.routing import BuildError
@@ -80,7 +81,8 @@ def _salvar_receita(usuario_id: int, pedido: str, texto: str):
         finally:
             conn.close()
     except Exception:
-        current_app.logger.exception("Falha ao salvar a receita no histórico")
+        # roda também dentro da thread da fila (sem app context): não usar current_app aqui
+        logging.getLogger(__name__).exception("Falha ao salvar a receita no histórico")
         return None
 
 
@@ -143,19 +145,36 @@ def gerar():
             "'Ingredientes que você tem'."
         )
 
-    # Se o cliente solicitar execução via Fila em Segundo Plano
-    assincrono = dados.get("assincrono", False)
+    # Execução assíncrona: responde na hora com 202 + id e a tela consulta /status/<id>
+    assincrono = dados.get("assincrono", False) is True
     if assincrono:
         fila = obter_fila()
         usuario_id = session["usuario_id"]
 
+        # no máximo UMA receita ativa por usuário (evita encher a fila com cliques repetidos)
+        if fila.tarefa_ativa_do_dono(usuario_id):
+            return jsonify({"erro": "Você já tem uma receita sendo gerada. Aguarde ela terminar."}), 429
+
         def _tarefa_geracao():
-            r = gerar_receita(itens, pedido, tempo, dificuldade, restricoes, evitar)
+            try:
+                r = gerar_receita(itens, pedido, tempo, dificuldade, restricoes, evitar)
+            except (InventarioVazioError, ValueError):
+                raise  # mensagem já é amigável; a fila guarda str(e)
+            except ImportError:
+                logging.getLogger(__name__).exception("Dependência do gerador ausente")
+                raise RuntimeError("O modelo de receitas não está disponível neste servidor.")
+            except Exception:
+                logging.getLogger(__name__).exception("Falha ao gerar receita")
+                raise RuntimeError("Não foi possível gerar a receita agora.")
             receita_id = _salvar_receita(usuario_id, pedido, r.texto) if (r.valida and salvar_agora) else None
             return _montar_resposta(r, pedido, receita_id, aguardando_aprovacao=not salvar_agora)
 
-        tarefa_id = fila.submeter(_tarefa_geracao)
-        return jsonify({"tarefa_id": tarefa_id, "status": ESTADO_PENDENTE}), 202
+        tarefa_id = fila.submeter(_tarefa_geracao, dono=usuario_id)
+        return jsonify({
+            "tarefa_id": tarefa_id,
+            "status": ESTADO_PENDENTE,
+            "posicao": fila.posicao(tarefa_id),
+        }), 202
 
     # Execução Síncrona Tradicional
     try:
@@ -243,15 +262,16 @@ def status_tarefa_receita(tarefa_id: str):
 
     fila = obter_fila()
     info = fila.obter_status(tarefa_id)
-    if not info:
+    # 404 também quando a tarefa é de outro usuário (não revela que ela existe)
+    if not info or info.get("dono") != session["usuario_id"]:
         return jsonify({"erro": "Tarefa não encontrada."}), 404
 
     if info["status"] == ESTADO_CONCLUIDO:
         return jsonify({"status": info["status"], "resultado": info["resultado"]}), 200
-    elif info["status"] == ESTADO_ERRO:
-        return jsonify({"status": info["status"], "erro": info["erro"]}), 500
-    else:
-        return jsonify({"status": info["status"]}), 200
+    if info["status"] == ESTADO_ERRO:
+        # 200 de propósito: a consulta funcionou; quem falhou foi a geração
+        return jsonify({"status": info["status"], "erro": info["erro"]}), 200
+    return jsonify({"status": info["status"], "posicao": fila.posicao(tarefa_id)}), 200
 
 
 # --------------------------------------------------------------------------- #
