@@ -6,10 +6,9 @@
     <title>Receitas | TastIA</title>
 
     <link rel="stylesheet" href="{{ url_for('static', filename='css/tailwind.css') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='vendor/fontawesome/css/all.min.css') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/fontes-locais.css') }}">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css">
 
-    <script src="{{ url_for('static', filename='js/api.js') }}"></script>
+    <script src="{{ url_for('static', filename='js/api.js') }}" defer></script>
 
     <style>
         .receita-formatada {
@@ -350,6 +349,21 @@
             });
         }
 
+        // Consulta /status/<id> até a receita ficar pronta (a geração roda na fila do servidor)
+        async function aguardarReceita(tarefaId, aoAtualizar) {
+            const INTERVALO_MS = 2000;
+            const LIMITE_MS = 15 * 60 * 1000;
+            const inicio = Date.now();
+            while (Date.now() - inicio < LIMITE_MS) {
+                await new Promise(r => setTimeout(r, INTERVALO_MS));
+                const info = await TastIAApi.get(`/api/receita/status/${tarefaId}`);
+                if (info.status === 'concluido') return info.resultado;
+                if (info.status === 'erro') throw new Error(info.erro || 'Não foi possível gerar a receita.');
+                aoAtualizar(info);
+            }
+            throw new Error('A geração está demorando mais que o esperado. Tente novamente mais tarde.');
+        }
+
         async function gerarReceita(evitar) {
             const pedido = document.getElementById('pedido').value.trim();
             const tempo = document.getElementById('tempo').value;
@@ -385,11 +399,23 @@
                     tempo,
                     ingredientes,
                     restricoes,
-                    salvar: false   // só entra no histórico depois que o usuário aprovar
+                    salvar: false,      // só entra no histórico depois que o usuário aprovar
+                    assincrono: true    // responde na hora com um id; a receita sai da fila do servidor
                 };
                 if (evitar) dadosEnvio.evitar = evitar;
 
-                const data = await TastIAApi.post('/api/receita/gerar', dadosEnvio);
+                let data = await TastIAApi.post('/api/receita/gerar', dadosEnvio);
+
+                // Modo assíncrono: o POST devolveu só o id da tarefa; esperamos o resultado
+                if (data.tarefa_id) {
+                    const textoFila = info => (info.posicao || 0) > 1
+                        ? `Há ${info.posicao - 1} pedido(s) na sua frente. Sua receita será gerada em seguida...`
+                        : 'A criar a sua receita com Inteligência Artificial...';
+                    textoCarregando.textContent = textoFila(data);
+                    data = await aguardarReceita(data.tarefa_id, info => {
+                        textoCarregando.textContent = textoFila(info);
+                    });
+                }
 
                 if (typeof data.receita !== 'string' || !data.receita.trim()) {
                     throw new Error('O servidor não retornou uma receita válida.');

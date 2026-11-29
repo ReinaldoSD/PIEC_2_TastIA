@@ -6,10 +6,9 @@
     <title>Cadastrar ingredientes | TastIA</title>
 
     <link rel="stylesheet" href="{{ url_for('static', filename='css/tailwind.css') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='vendor/fontawesome/css/all.min.css') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/fontes-locais.css') }}">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css">
 
-    <script src="{{ url_for('static', filename='js/api.js') }}"></script>
+    <script src="{{ url_for('static', filename='js/api.js') }}" defer></script>
 </head>
 
 <body class="min-h-screen bg-blue-50 text-slate-800">
@@ -340,7 +339,9 @@
             // Busca até 8 sugestões da lista oficial (Issue #45)
             async function atualizarSugestoes(termo = '') {
                 try {
-                    const dados = await TastIAApi.get(`/api/ingredientes/sugestoes?q=${encodeURIComponent(termo)}`);
+                    const resp = await fetch(`/api/ingredientes/sugestoes?q=${encodeURIComponent(termo)}`);
+                    if (!resp.ok) return;
+                    const dados = await resp.json();
                     datalistSugestoes.replaceChildren();
                     (dados.itens || []).forEach(item => {
                         mapaCatSugestoes[item.nome.toLowerCase()] = item.categoria;
@@ -579,7 +580,9 @@
             async function aguardarTarefaFila(tarefaId) {
                 while (true) {
                     await new Promise(r => setTimeout(r, 1500));
-                    const info = await TastIAApi.get(`/api/ingredientes/status/${tarefaId}`);
+                    const resp = await fetch(`/api/ingredientes/status/${tarefaId}`);
+                    const info = await resp.json();
+                    if (!resp.ok) throw new Error(info.erro || 'Erro ao consultar fila.');
                     if (info.status === 'concluido') return info.resultado;
                     if (info.status === 'erro') throw new Error(info.erro || 'Erro no processamento da imagem.');
                 }
@@ -598,14 +601,7 @@
                 dados.append('assincrono', 'true');
 
                 btnDetectar.disabled = true;
-                        function definirBotaoComIcone(botao, classesIcone, texto) {
-            const icone = document.createElement('i');
-            icone.className = classesIcone;
-            icone.setAttribute('aria-hidden', 'true');
-            botao.replaceChildren(icone, document.createTextNode(' ' + texto));
-        }
-
-definirBotaoComIcone(btnDetectar, 'fa-solid fa-spinner fa-spin', 'Analisando imagem...');
+                btnDetectar.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Analisando imagem...';
 
                 areaConfirmacao.classList.add('hidden');
 
@@ -615,9 +611,17 @@ definirBotaoComIcone(btnDetectar, 'fa-solid fa-spinner fa-spin', 'Analisando ima
                 );
 
                 try {
-                    let resposta = await TastIAApi.post('/api/ingredientes/detectar', dados);
+                    const resp = await fetch('/api/ingredientes/detectar', {
+                        method: 'POST',
+                        body: dados
+                    });
+                    let resposta = await resp.json();
 
-                    if (resposta.tarefa_id) {
+                    if (!resp.ok) {
+                        throw new Error(resposta.erro || 'Falha ao processar imagem.');
+                    }
+
+                    if (resp.status === 202 && resposta.tarefa_id) {
                         resposta = await aguardarTarefaFila(resposta.tarefa_id);
                     }
 
@@ -667,7 +671,7 @@ definirBotaoComIcone(btnDetectar, 'fa-solid fa-spinner fa-spin', 'Analisando ima
 
                 } finally {
                     btnDetectar.disabled = false;
-                    definirBotaoComIcone(btnDetectar, 'fa-solid fa-wand-magic-sparkles', 'Identificar ingredientes');
+                    btnDetectar.innerHTML = '<i class="fa-solid fa-wand-magic-sparkles"></i> Identificar ingredientes';
                 }
             });
 
@@ -705,7 +709,7 @@ definirBotaoComIcone(btnDetectar, 'fa-solid fa-spinner fa-spin', 'Analisando ima
                 }
 
                 btnSalvarLote.disabled = true;
-                definirBotaoComIcone(btnSalvarLote, 'fa-solid fa-spinner fa-spin', 'Salvando ingredientes...');
+                btnSalvarLote.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Salvando ingredientes...';
 
                 try {
                     const resposta = await TastIAApi.post(
@@ -723,7 +727,7 @@ definirBotaoComIcone(btnDetectar, 'fa-solid fa-spinner fa-spin', 'Analisando ima
                 } catch (erro) {
                     mostrarMensagem(erro.message || 'Não foi possível salvar os ingredientes.');
                     btnSalvarLote.disabled = false;
-                    definirBotaoComIcone(btnSalvarLote, 'fa-solid fa-check', 'Salvar ingredientes selecionados');
+                    btnSalvarLote.innerHTML = '<i class="fa-solid fa-check"></i> Salvar ingredientes selecionados';
                 }
             });
 
@@ -746,17 +750,5 @@ definirBotaoComIcone(btnDetectar, 'fa-solid fa-spinner fa-spin', 'Analisando ima
         });
     </script>
 
-    <script data-form-loading-handler>
-        document.querySelectorAll('form').forEach(formulario => {
-            formulario.addEventListener('submit', () => {
-                if (!formulario.checkValidity()) return;
-                const botao = formulario.querySelector('button[type="submit"]');
-                if (!botao || botao.disabled) return;
-                botao.disabled = true;
-                botao.setAttribute('aria-busy', 'true');
-                botao.textContent = botao.dataset.loadingText || 'Processando...';
-            });
-        });
-    </script>
 </body>
 </html>
