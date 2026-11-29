@@ -24,9 +24,9 @@ PROMPT_SISTEMA = (
 )
 
 PREENCHER_THINK_VAZIO = True
-TEMPERATURA = 0.6
+TEMPERATURA = 0.4
 TOP_P = 0.95
-REPEAT_PENALTY = 1.1
+REPEAT_PENALTY = 1.05
 
 
 def montar_prompt(ingredientes: List[str], pedido: str) -> str:
