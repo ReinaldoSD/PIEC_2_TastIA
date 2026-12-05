@@ -8,6 +8,9 @@ import io
 from types import SimpleNamespace
 from PIL import Image
 
+from percepcao.parametros import LADO_MAX_IMAGEM
+from datetime import date, timedelta
+
 
 def _bytes_imagem(largura=1800, altura=1200, formato="JPEG") -> bytes:
     img = Image.new("RGB", (largura, altura), color=(200, 60, 60))
@@ -20,12 +23,12 @@ def _bytes_imagem(largura=1800, altura=1200, formato="JPEG") -> bytes:
 # ISSUE #24 e #27: Receber, reduzir foto e validar erro 400
 # --------------------------------------------------------------------------- #
 def test_issue_24_receber_e_reduzir_foto(client_logado):
-    dados = {"imagem": (io.BytesIO(_bytes_imagem(2000, 1500)), "foto_grande.jpg")}
+    dados = {"imagem": (io.BytesIO(_bytes_imagem(LADO_MAX_IMAGEM + 400, LADO_MAX_IMAGEM + 100)), "foto_grande.jpg")}
     r = client_logado.post("/api/ingredientes/reduzir", data=dados, content_type="multipart/form-data")
     assert r.status_code == 200
     assert r.json["foi_reduzida"] is True
-    assert r.json["largura_original"] == 2000
-    assert r.json["largura"] <= 1024 and r.json["altura"] <= 1024
+    assert r.json["largura_original"] == LADO_MAX_IMAGEM + 400
+    assert r.json["largura"] <= LADO_MAX_IMAGEM and r.json["altura"] <= LADO_MAX_IMAGEM
 
 
 def test_issue_27_detectar_retorna_400_para_imagem_invalida(client_logado):
@@ -156,7 +159,7 @@ def test_integracao_foto_inventario_e_gerar_receita(client_logado, monkeypatch):
             }
 
     monkeypatch.setattr(ri, "obter_pipeline", lambda: PipelineFalso())
-    foto = {"imagem": (io.BytesIO(_bytes_imagem(1600, 1200)), "foto.jpg")}
+    foto = {"imagem": (io.BytesIO(_bytes_imagem(LADO_MAX_IMAGEM + 400, LADO_MAX_IMAGEM)), "foto.jpg")}
     r_det = client_logado.post("/api/ingredientes/detectar", data=foto, content_type="multipart/form-data")
     assert r_det.status_code == 200
     assert r_det.json["imagem"]["foi_reduzida"] is True
@@ -165,7 +168,7 @@ def test_integracao_foto_inventario_e_gerar_receita(client_logado, monkeypatch):
     itens = r_det.json["ingredientes"]
     for i, item in enumerate(itens):
         item["marcado"] = True
-        item["validade"] = f"2026-11-2{i}"
+        item["validade"] = (date.today() + timedelta(days=7 + i)).isoformat()   # sempre no futuro
 
     r_conf = client_logado.post("/api/ingredientes/confirmar", json={"itens": itens})
     assert r_conf.status_code == 200 and r_conf.json["salvos"] == 2
