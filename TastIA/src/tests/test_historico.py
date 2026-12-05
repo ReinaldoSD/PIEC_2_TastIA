@@ -95,6 +95,17 @@ import rotas.receita as _rr  # noqa: E402
 rr_original = _rr.gerar_receita
 
 
+import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _restaurar_gerar_receita():
+    """`_montar` troca `rotas.receita.gerar_receita` por um gerador falso; desfaz ao fim de cada teste
+    para não vazar para outros arquivos de teste."""
+    yield
+    _rr.gerar_receita = rr_original
+
+
 def _cliente(app, usuario_id):
     c = app.test_client()
     if usuario_id:
@@ -116,12 +127,27 @@ def test_gerar_valida_salva_no_historico():
     assert h["receitas"][0]["criado_em"].endswith("Z")
 
 
-def test_gerar_invalida_nao_salva():
+def test_gerar_invalida_nao_salva(monkeypatch):
+    # Sem o plano B, a receita com ingrediente de fora volta inválida e não entra no histórico.
+    import receitas.gerador as gerador_mod
+    monkeypatch.setattr(gerador_mod, "USAR_PLANO_B", False)
     app, dbm, _ = _montar(RECEITA_FORA)
     r = _cliente(app, 1).post("/api/receita/gerar", json=CORPO)
     assert r.status_code == 200 and not r.json["valida"] and not r.json["salva"]
     assert r.json["receita_id"] is None
     assert _cliente(app, 1).get("/api/receita/historico").json["total"] == 0
+
+
+def test_gerar_invalida_vira_plano_b_valido_e_salva():
+    # Com o plano B ligado (padrão), a receita com ingrediente de fora é trocada por uma receita pronta que usa
+    # só o inventário (arroz, ovos, tomate), no formato certo, e essa sim é salva.
+    app, dbm, _ = _montar(RECEITA_FORA)
+    r = _cliente(app, 1).post("/api/receita/gerar", json=CORPO)
+    assert r.status_code == 200 and r.json["valida"] and r.json["salva"]
+    assert "frango" not in r.json["receita"].lower()
+    assert r.json["fora_do_inventario"] == []
+    h = _cliente(app, 1).get("/api/receita/historico").json
+    assert h["total"] == 1 and "frango" not in h["receitas"][0]["texto"].lower()
 
 
 def test_inventario_vazio_da_erro_claro_sem_chamar_o_modelo():
@@ -165,7 +191,7 @@ def test_excluir_remove_receita_e_bebidas_ligadas():
     app, dbm, _ = _montar()
     _cliente(app, 1).post("/api/receita/gerar", json=CORPO)
     conn = dbm.obter_conexao()
-    conn.execute("INSERT INTO bebidas_sugeridas (receita_id, nome_bebida, justificativa) VALUES (1,'Suco','combina')")
+    conn.execute("INSERT INTO bebidas_sugeridas (usuario_id, receita_id, nome_bebida, justificativa) VALUES (1,1,'Suco','combina')")
     conn.commit()
     conn.close()
     r = _cliente(app, 1).delete("/api/receita/historico/1")
